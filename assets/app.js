@@ -205,9 +205,6 @@ function setLabelPhotoBusy(isBusy) {
   if (elements.labelPhotoInput) {
     elements.labelPhotoInput.disabled = state.labelPhotoBusy;
   }
-  if (elements.labelGalleryInput) {
-    elements.labelGalleryInput.disabled = state.labelPhotoBusy;
-  }
 }
 
 function getLabelAiEndpoint() {
@@ -3668,9 +3665,6 @@ function handleDocumentClick(event) {
   if (elements.rowStoreDropdownPanel && !elements.rowStoreDropdownPanel.contains(target) && !target.closest('[data-action="toggle-row-Store-dropdown"]')) {
     closeRowStoreDropdown();
   }
-  if (elements.labelPhotoMenu && !elements.labelPhotoMenu.contains(target) && !elements.labelPhotoButton?.contains(target)) {
-    closeLabelPhotoMenu();
-  }
 }
 
 function handleDocumentKeydown(event) {
@@ -3679,7 +3673,6 @@ function handleDocumentKeydown(event) {
     closeStoreDropdown();
     closeCategoryDropdown();
     closeSessionStoreDropdown();
-    closeLabelPhotoMenu();
   }
 }
 
@@ -3999,7 +3992,7 @@ function handleProductInlineSuggestionClick() {
   applyProductInlineSuggestion();
 }
 
-// Il pulsante fotocamera apre il menu Scatta / Galleria; la foto scelta va in handleLabelPhotoInputChange
+// Un tocco: Android chiede fotocamera, galleria o file; la scelta va in handleLabelPhotoInputChange
 function handleLabelPhotoButtonClick() {
   clearFeedback();
 
@@ -4014,30 +4007,12 @@ function handleLabelPhotoButtonClick() {
     return;
   }
 
-  if (elements.labelPhotoMenu?.classList.contains("hidden")) {
-    openPanelNear(elements.labelPhotoMenu, elements.labelPhotoButton);
-  } else {
-    closeLabelPhotoMenu();
-  }
-}
-
-function closeLabelPhotoMenu() {
-  elements.labelPhotoMenu?.classList.add("hidden");
-}
-
-function handleLabelPhotoMenuClick(event) {
-  const source = event.target.closest("[data-photo-source]")?.dataset.photoSource;
-  if (!source) {
-    return;
-  }
-
-  closeLabelPhotoMenu();
-  const input = source === "gallery" ? elements.labelGalleryInput : elements.labelPhotoInput;
-  if (!input) {
+  if (!elements.labelPhotoInput) {
     showFeedback("Input foto non disponibile.", "error");
     return;
   }
-  input.click();
+
+  elements.labelPhotoInput.click();
 }
 
 async function handleLabelPhotoInputChange(event) {
@@ -4054,7 +4029,7 @@ async function handleLabelPhotoInputChange(event) {
   const maxBytes = getLabelAiMaxFileSizeBytes();
   if (!String(file.type || "").startsWith("image/")) {
     input.value = "";
-    setLabelPhotoStatus("Seleziona un'immagine valida.", "error");
+    setLabelPhotoStatus("Si leggono solo le foto, non i PDF: scatta o scegli un'immagine.", "error");
     return;
   }
 
@@ -4149,8 +4124,6 @@ function bindEvents() {
   elements.priceInlineSuggestion?.addEventListener("click", handlePriceInlineSuggestionClick);
   elements.labelPhotoButton?.addEventListener("click", handleLabelPhotoButtonClick);
   elements.labelPhotoInput?.addEventListener("change", handleLabelPhotoInputChange);
-  elements.labelGalleryInput?.addEventListener("change", handleLabelPhotoInputChange);
-  elements.labelPhotoMenu?.addEventListener("click", handleLabelPhotoMenuClick);
   elements.feedback?.addEventListener("click", handleFeedbackClick);
 
   // Store e Categoria dropdown (nel form)
