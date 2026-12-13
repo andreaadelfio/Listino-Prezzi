@@ -233,7 +233,7 @@ function getLabelAiMaxFileSizeBytes() {
 const LABEL_MAX_UPLOAD_BYTES = Math.round(1.45 * 1024 * 1024);
 // Ogni foto si ridisegna una volta sola con il lato lungo al massimo di questi pixel e questa qualita'
 // JPEG. Per tornare a com'era prima (nessuna riduzione sotto 1,45 MB): LABEL_MAX_SIDE_PX = 0.
-const LABEL_MAX_SIDE_PX = 2000;
+const LABEL_MAX_SIDE_PX = 0; // 2000 dopo la prova con 5 scontrini veri (uno scontrino lungo a 2000 px resta stretto)
 const LABEL_JPEG_QUALITY = 0.8;
 const LABEL_KEEP_BELOW_BYTES = 300 * 1024; // sotto questo peso e senza ridurre i pixel non si ricodifica: si perderebbe solo nitidezza
 
