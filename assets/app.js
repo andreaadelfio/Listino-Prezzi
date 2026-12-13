@@ -231,6 +231,43 @@ function getLabelAiMaxFileSizeBytes() {
 
 // La foto si rimpicciolisce prima dell'invio: sul telefono parte prima e a Gemini basta
 const LABEL_MAX_UPLOAD_BYTES = Math.round(1.45 * 1024 * 1024);
+// Ogni foto si ridisegna una volta sola con il lato lungo al massimo di questi pixel e questa qualita'
+// JPEG. Per tornare a com'era prima (nessuna riduzione sotto 1,45 MB): LABEL_MAX_SIDE_PX = 0.
+const LABEL_MAX_SIDE_PX = 2000;
+const LABEL_JPEG_QUALITY = 0.8;
+const LABEL_KEEP_BELOW_BYTES = 300 * 1024; // sotto questo peso e senza ridurre i pixel non si ricodifica: si perderebbe solo nitidezza
+
+// Un solo passaggio: una foto da 12 megapixel diventa circa 2000 x 1500 e pesa qualche centinaio di KB.
+// Se non si riesce (formato strano, niente canvas) restituisce la foto com'era.
+async function shrinkImageOnce(file) {
+  if (!LABEL_MAX_SIDE_PX || !file || !String(file.type || "").startsWith("image/")) {
+    return file;
+  }
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, LABEL_MAX_SIDE_PX / Math.max(bitmap.width, bitmap.height));
+    if (scale === 1 && file.size < LABEL_KEEP_BELOW_BYTES) {
+      bitmap.close?.();
+      return file;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      return file;
+    }
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close?.();
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", LABEL_JPEG_QUALITY));
+    if (!blob || (scale === 1 && blob.size >= file.size)) {
+      return file;
+    }
+    return new File([blob], file.name.replace(/\.[^.]+$/, ".jpg"), { type: "image/jpeg" });
+  } catch {
+    return file;
+  }
+}
 
 function imageFileToBlob(file, type, quality) {
   return new Promise((resolve) => {
@@ -252,7 +289,8 @@ function imageFileToBlob(file, type, quality) {
   });
 }
 
-async function compressImageFile(file, maxBytes) {
+async function compressImageFile(originalFile, maxBytes) {
+  const file = await shrinkImageOnce(originalFile);
   if (!file || file.size <= maxBytes || !String(file.type || "").startsWith("image/")) {
     return file;
   }
