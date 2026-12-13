@@ -13,6 +13,7 @@ import {
 import { createProductGroupsSelector } from "./app/groups.js";
 import { classifyReceiptLines, receiptItemFromSkipped, receiptItems, receiptOperations } from "./app/receipt.js";
 import { elements, state } from "./app/store.js";
+import { fetchCategories, fetchListinoData, fetchOwnerNames, fetchRows, fetchStores, fetchVocabulary } from "./app/dati.js";
 import {
   clearEntryFormState,
   compareTextValues,
@@ -1393,6 +1394,7 @@ function openOwnerDropdown() {
   state.ownerDropdownOpen = true;
   elements.ownerDropdownButton?.setAttribute("aria-expanded", "true");
   elements.ownerDropdownPanel?.classList.remove("hidden");
+  loadOwnerOptionsOnDemand();
   focusWithoutTouchKeyboard(elements.ownerDropdownSearch);
 }
 
@@ -2741,29 +2743,9 @@ function renderRows() {
 }
 
 async function loadOwnerOptions() {
-  const [StoresResponse, rowsResponse] = await Promise.all([
-    state.supabaseClient
-      .from("retailers")
-      .select("owner")
-      .not("owner", "is", null)
-      .limit(1000),
-    state.supabaseClient
-      .from("listino_prezzi_raw")
-      .select("owner")
-      .not("owner", "is", null)
-      .limit(1000)
-  ]);
-
-  if (StoresResponse.error) {
-    throw StoresResponse.error;
-  }
-  if (rowsResponse.error) {
-    throw rowsResponse.error;
-  }
-
   const ownerMap = new Map();
-  [...(StoresResponse.data || []), ...(rowsResponse.data || [])]
-    .map((row) => normalizeOwnerValue(row.owner))
+  (await fetchOwnerNames(state.supabaseClient))
+    .map(normalizeOwnerValue)
     .filter(Boolean)
     .forEach((owner) => {
       const key = normalizeOwnerKey(owner);
@@ -2772,8 +2754,47 @@ async function loadOwnerOptions() {
       }
     });
 
+  // Si aggiungono (senza doppioni) quelli gia' noti, per esempio l'owner aperto senza aver letto l'elenco
+  state.ownerOptions.forEach((owner) => {
+    if (!ownerMap.has(normalizeOwnerKey(owner))) ownerMap.set(normalizeOwnerKey(owner), owner);
+  });
   state.ownerOptions = [...ownerMap.values()].sort((a, b) => a.localeCompare(b, "it"));
+  ownerOptionsLoaded = true;
   renderOwnerSelect();
+}
+
+// L'elenco degli owner si legge solo quando si apre il menu, se all'avvio l'owner era gia' noto
+let ownerOptionsLoaded = false;
+function loadOwnerOptionsOnDemand() {
+  if (ownerOptionsLoaded) return;
+  ownerOptionsLoaded = true;
+  loadOwnerOptions().catch((error) => {
+    ownerOptionsLoaded = false;
+    console.warn("Elenco owner non letto", error);
+  });
+}
+
+function setStores(data) {
+  state.Stores = data;
+  syncDefaultStoreSelection();
+  renderStoreList();
+  renderCategoryList();
+}
+
+function setCategories(data) {
+  state.cachedCategories = null;
+  // In ordine alfabetico italiano per tutti i menu (l'ordine del database dipende dalla sua collation)
+  state.categories = data.sort((a, b) => compareTextValues(a.name, b.name));
+  renderCategoryList();
+}
+
+function setVocabulary(data) {
+  state.productVocabularyWords = data
+    .map((row) => String(row.word || "").trim())
+    .filter(Boolean);
+
+  state.rankedWords = rankVocabularyWords(state.rows.map((row) => row?.prodotto), state.productVocabularyWords);
+  renderProductInlineSuggestion();
 }
 
 async function loadStores() {
@@ -2781,19 +2802,7 @@ async function loadStores() {
     state.Stores = [];
     return;
   }
-
-  const { data, error } = await state.supabaseClient
-    .from("retailers")
-    .select("id, name, owner, is_default")
-    .eq("owner", state.currentOwner)
-    .order("is_default", { ascending: false })
-    .order("name", { ascending: true });
-
-  if (error) throw error;
-  state.Stores = data || [];
-  syncDefaultStoreSelection();
-  renderStoreList();
-  renderCategoryList();
+  setStores(await fetchStores(state.supabaseClient, state.currentOwner));
 }
 
 async function loadCategories() {
@@ -2802,17 +2811,7 @@ async function loadCategories() {
     state.categories = [];
     return;
   }
-
-  const { data, error } = await state.supabaseClient
-    .from("categories")
-    .select("id, name, icon, owner")
-    .eq("owner", state.currentOwner)
-    .order("name", { ascending: true });
-
-  if (error) throw error;
-  // In ordine alfabetico italiano per tutti i menu (l'ordine del database dipende dalla sua collation)
-  state.categories = (data || []).sort((a, b) => compareTextValues(a.name, b.name));
-  renderCategoryList();
+  setCategories(await fetchCategories(state.supabaseClient, state.currentOwner));
 }
 
 async function loadProductVocabulary() {
@@ -2821,21 +2820,7 @@ async function loadProductVocabulary() {
     renderProductInlineSuggestion();
     return;
   }
-
-  const { data, error } = await state.supabaseClient
-    .from("product_vocabulary")
-    .select("word")
-    .eq("owner", state.currentOwner)
-    .order("word", { ascending: true })
-    .limit(2000);
-
-  if (error) throw error;
-  state.productVocabularyWords = (data || [])
-    .map((row) => String(row.word || "").trim())
-    .filter(Boolean);
-
-  state.rankedWords = rankVocabularyWords(state.rows.map((row) => row?.prodotto), state.productVocabularyWords);
-  renderProductInlineSuggestion();
+  setVocabulary(await fetchVocabulary(state.supabaseClient, state.currentOwner));
 }
 
 async function loadRows() {
@@ -2845,34 +2830,15 @@ async function loadRows() {
     applyFilters();
     return;
   }
+  setRows((await fetchRows(state.supabaseClient, state.currentOwner)).righe);
+}
 
-  const { data, error } = await state.supabaseClient
-    .from("listino_prezzi_raw")
-    .select(`
-      id,
-      selected,
-      is_scratched,
-      quantity,
-      prodotto,
-      retailer_id,
-      category_id,
-      prezzo,
-      formato,
-      marca,
-      created_at,
-      owner
-    `)
-    .eq("owner", state.currentOwner)
-    .order("created_at", { ascending: false })
-    .limit(1000);
-
-  if (error) throw error;
-
+function setRows(data) {
   const StoreMap = new Map(state.Stores.map((Store) => [String(Store.id), Store.name]));
   const categoryDisplayMap = new Map(state.categories.map((category) => [String(category.id), getCategoryDisplayName(category)]));
   const categoryRawMap = new Map(state.categories.map((category) => [String(category.id), category.name]));
 
-  state.rows = (data || []).map((row) => ({
+  state.rows = data.map((row) => ({
     ...row,
     is_scratched: Boolean(row.is_scratched) && Boolean(row.selected),
     quantity: normalizeQuantity(row.quantity, 1),
@@ -2956,11 +2922,16 @@ async function refreshData() {
   clearFeedback();
   showLoadingOverlay("Caricamento dati...");
   try {
-    await loadStores();
-    await loadCategories();
-    await loadProductVocabulary();
-    await loadRows();
+    const dati = await fetchListinoData(state.supabaseClient, state.currentOwner);
+    setStores(dati.stores);
+    setCategories(dati.categories);
+    setRows(dati.rows);
+    setVocabulary(dati.vocabulary);
     saveListinoSnapshot();
+    if (dati.vocabularyError) {
+      console.warn("Vocabolario non letto", dati.vocabularyError);
+      showFeedback("Il listino è caricato, ma i suggerimenti dei nomi non sono disponibili. Riprova con ↻.", "error");
+    }
     if (document.body.classList.contains("sola-lettura")) {
       document.body.classList.remove("sola-lettura");
       setOwnerStatus("");
@@ -4198,9 +4169,13 @@ async function bootstrap() {
     state.supabaseClient = createSupabaseClient();
     bindEvents();
     updateScrollToTopButtonVisibility();
-    await loadOwnerOptions();
-
     const initialOwner = sharedSession.owner || getCachedOwner();
+    if (sharedSession.owner || !initialOwner) {
+      await loadOwnerOptions();
+    } else {
+      // Owner gia' noto dall'ultima volta: l'elenco degli altri si legge quando si apre il menu
+      ensureOwnerOption(initialOwner);
+    }
     if (initialOwner) {
       await applyOwnerSelection(initialOwner, { syncUrl: false });
 
