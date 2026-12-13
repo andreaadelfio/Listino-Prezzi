@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clearEntryFormState, extractEmojiAndName, fetchWithTimeout, formatPriceForTable, formatPriceText, getProductDetails, getSortablePriceValue, getUnitPrice, groupByCategory, makeListinoSnapshot, rankVocabularyWords, readListinoSnapshot } from "../assets/app/utils.js";
+import { clearEntryFormState, extractEmojiAndName, fetchWithTimeout, isTemporaryHttpStatus, formatPriceForTable, formatPriceText, getProductDetails, getSortablePriceValue, getUnitPrice, groupByCategory, makeListinoSnapshot, rankVocabularyWords, readListinoSnapshot } from "../assets/app/utils.js";
 
 test("formatPriceText_come_nella_tabella", () => {
   assert.equal(formatPriceText("3.4€"), "3,40€");
@@ -181,4 +181,9 @@ test("marca e formato accanto al nome, senza ripetere nome o Store", () => {
     [{ prodotto: "Besciamella", formato: "200 g", prezzo: "1,09€/200g", Store_name: "Lidl" }, ""]
   ];
   for (const [row, atteso] of casi) assert.equal(getProductDetails(row), atteso, row.prodotto);
+});
+
+test("isTemporaryHttpStatus: solo 408 e 5xx si riprovano", () => {
+  for (const stato of [408, 500, 502, 503, 504]) assert.equal(isTemporaryHttpStatus(stato), true, String(stato));
+  for (const stato of [200, 400, 403, 413, 429, 404]) assert.equal(isTemporaryHttpStatus(stato), false, String(stato));
 });

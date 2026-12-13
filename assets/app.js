@@ -32,6 +32,7 @@ import {
   normalizeOwnerValue,
   normalizeQuantity,
   parsePriceText,
+  isTemporaryHttpStatus,
   normalizeSortDirection,
   normalizeSortKey,
   makeListinoSnapshot,
@@ -178,6 +179,7 @@ function setLabelPhotoStatus(message, type = "neutral") {
     return;
   }
 
+  elements.labelPhotoRetryButton?.classList.add("hidden");
   const normalizedMessage = String(message || "").trim();
   state.lastLabelPhotoSummary = normalizedMessage;
   state.lastLabelPhotoStatusType = type;
@@ -966,10 +968,10 @@ async function requestLabelExtraction(file) {
     });
   } catch (err) {
     window.clearTimeout(timeoutId);
-    if (err && err.name === 'AbortError') {
-      throw new Error('Timeout nella richiesta di analisi etichetta. Riprova.');
-    }
-    throw err;
+    // Rete assente o lenta: la foto resta e si riprova con un tocco
+    throw Object.assign(new Error(err?.name === "AbortError"
+      ? "La lettura della foto sta impiegando troppo. Riprova fra un minuto."
+      : "Non riesco a leggere la foto: controlla la connessione e riprova fra un minuto."), { temporary: true });
   }
   window.clearTimeout(timeoutId);
 
@@ -981,9 +983,9 @@ async function requestLabelExtraction(file) {
   }
 
   if (!response.ok) {
-    throw new Error(
-      String(payload?.error || payload?.message || `Analisi etichetta fallita (${response.status}).`)
-    );
+    throw Object.assign(new Error(
+      String(payload?.error || payload?.message || `Analisi etichetta fallita (${response.status}). Riprova fra un minuto.`)
+    ), { temporary: isTemporaryHttpStatus(response.status) });
   }
 
   return payload;
@@ -4041,6 +4043,16 @@ async function handleLabelPhotoInputChange(event) {
     return;
   }
 
+  try {
+    await runLabelPhotoAnalysis(file);
+  } finally {
+    input.value = "";
+  }
+}
+
+// La foto resta in memoria se l'errore passa da solo: "Riprova" la rimanda senza rifotografare
+async function runLabelPhotoAnalysis(file) {
+  state.labelPhotoRetryFile = null;
   setLabelPhotoBusy(true);
   setLabelPhotoStatus("Analisi foto in corso...", "neutral");
   showLoadingOverlay("Analisi foto...");
@@ -4060,11 +4072,21 @@ async function handleLabelPhotoInputChange(event) {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Analisi etichetta fallita.";
     setLabelPhotoStatus(message, "error");
+    if (error?.temporary) {
+      state.labelPhotoRetryFile = file;
+      elements.labelPhotoRetryButton?.classList.remove("hidden");
+    }
   } finally {
     hideLoadingOverlay();
     setLabelPhotoBusy(false);
-    input.value = "";
   }
+}
+
+function handleLabelPhotoRetryClick() {
+  if (state.labelPhotoBusy || !state.labelPhotoRetryFile) {
+    return;
+  }
+  runLabelPhotoAnalysis(state.labelPhotoRetryFile);
 }
 
 function handleRowsBodyInput(event) {
@@ -4124,6 +4146,7 @@ function bindEvents() {
   elements.priceInlineSuggestion?.addEventListener("click", handlePriceInlineSuggestionClick);
   elements.labelPhotoButton?.addEventListener("click", handleLabelPhotoButtonClick);
   elements.labelPhotoInput?.addEventListener("change", handleLabelPhotoInputChange);
+  elements.labelPhotoRetryButton?.addEventListener("click", handleLabelPhotoRetryClick);
   elements.feedback?.addEventListener("click", handleFeedbackClick);
 
   // Store e Categoria dropdown (nel form)

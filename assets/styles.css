@@ -1506,6 +1506,10 @@ td.entry-actions-cell {
     max-width: none;
   }
 
+  #label-photo-retry-button {
+    grid-column: 1 / -1;
+  }
+
   .entry-row input,
   .entry-row .custom-dropdown-trigger {
     min-height: 2.6rem;

@@ -33,6 +33,7 @@ export const state = {
   alphabetHighlightTimeoutId: null,
   loadingRequestCount: 0,
   labelPhotoBusy: false,
+  labelPhotoRetryFile: null, // la foto da rimandare dopo un errore passeggero
   receipt: null, // { righe, storeId, storeName, classified } mentre la finestrella dello scontrino e' aperta
   lastLabelPhotoSummary: "",
   lastLabelPhotoStatusType: "neutral",
@@ -85,6 +86,7 @@ export const elements = {
   labelPhotoButton: document.querySelector("#label-photo-button"),
   labelPhotoInput: document.querySelector("#label-photo-input"),
   labelPhotoStatus: document.querySelector("#label-photo-status"),
+  labelPhotoRetryButton: document.querySelector("#label-photo-retry-button"),
   priceResetFiltersButton: document.querySelector("#price-reset-filters-button"),
   priceDeleteButton: document.querySelector("#price-delete-button"),
   receiptDialog: document.querySelector("#receipt-dialog"),

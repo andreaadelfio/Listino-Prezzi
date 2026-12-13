@@ -1,4 +1,4 @@
-const CACHE_NAME = "listino-prezzi-shell-v24";
+const CACHE_NAME = "listino-prezzi-shell-v25";
 const APP_SHELL = [
   "./",
   "./index.html",

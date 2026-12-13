@@ -232,6 +232,12 @@ export function fetchWithTimeout(ms, baseFetch = (...args) => fetch(...args)) {
   };
 }
 
+// Errori che passano da soli (METODO 6): richiesta scaduta, 5xx; il resto (413 foto pesante, 429 tetto
+// del giorno, 4xx) non migliora riprovando con la stessa foto
+export function isTemporaryHttpStatus(status) {
+  return status === 408 || (status >= 500 && status <= 599);
+}
+
 // Categoria scritta con un'emoji ("🍎 Frutta"): l'emoji va nell'icona, il resto e' il nome
 // Si divide per caratteri visibili (Intl.Segmenter): un'emoji puo' essere fatta di piu' codici
 // ("❄️" = ❄ + U+FE0F, "👍🏽", "🧑‍🍳") e va presa intera, se no il resto finisce nel nome.
