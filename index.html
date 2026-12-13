@@ -327,9 +327,9 @@
       </div>
     </dialog>
 
-    <!-- Versione esatta: un aggiornamento di supabase-js non cambia il sito da solo; resta nella cache del browser (immutable) e funziona anche senza rete -->
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
+    <!-- supabase-js 2.118.0 e' una copia nel sito (scaricata da cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js): per cambiare versione si scarica il nuovo file e si cambia il nome qui e in service-worker.js -->
+    <script src="./assets/vendor/supabase-2.118.0.js"></script>
     <script src="./assets/config.js?v=20261127-1"></script>
-    <script type="module" src="./assets/app.js?v=20261213-1"></script>
+    <script type="module" src="./assets/app.js?v=20261213-2"></script>
   </body>
 </html>
