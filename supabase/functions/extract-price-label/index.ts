@@ -19,7 +19,15 @@ const MODELLI = ["gemini-flash-latest", "gemini-3.6-flash", "gemini-3.5-flash-li
 const TEMPO_GEMINI = 25 * 1000;
 const TEMPO_TOTALE = 55 * 1000;
 
-const corsHeaders = {
+// Peso massimo della foto: il sito ne manda al massimo ~1,5 MB, oltre i 3 MB non e' una sua richiesta
+const MAX_FOTO_BYTES = 3 * 1024 * 1024;
+// Foto lette al giorno (giorno italiano), tutte insieme: oltre, Gemini non viene chiamato
+const MAX_FOTO_AL_GIORNO = 200;
+// Origini da cui il sito e' servito. Vuoto = chiunque (come prima). Un'origine sbagliata bloccherebbe
+// l'app: va riempita (es. ["https://utente.github.io"]) solo con l'indirizzo vero, vedi il rapporto.
+const ORIGINI_AMMESSE: string[] = [];
+
+const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS"
@@ -146,6 +154,28 @@ function nomi(valore: FormDataEntryValue | null) {
   }
 }
 
+// Prenota una foto sul contatore del giorno (listino.prenota_foto): 0 = prenotata, altrimenti i secondi
+// da aspettare. Se il database non risponde la foto passa (meglio spendere una foto che bloccare l'app).
+export async function prenotaFoto(): Promise<number> {
+  const url = Deno.env.get("SUPABASE_URL");
+  const chiave = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!url || !chiave) return 0;
+  try {
+    const risposta = await fetch(`${url}/rest/v1/rpc/prenota_foto`, {
+      method: "POST",
+      headers: { apikey: chiave, Authorization: `Bearer ${chiave}`, "Content-Type": "application/json", "Content-Profile": "listino" },
+      body: JSON.stringify({ tetto: MAX_FOTO_AL_GIORNO }),
+      signal: AbortSignal.timeout(5000)
+    });
+    const secondi = await risposta.json();
+    if (risposta.ok && Number.isInteger(secondi)) return secondi;
+    console.error(JSON.stringify({ contatore: "non disponibile", stato: risposta.status }));
+  } catch {
+    console.error(JSON.stringify({ contatore: "non raggiungibile" }));
+  }
+  return 0;
+}
+
 // Il primo modello che risponde; quota finita, modello ritirato, sovraccarico o lentezza: il prossimo,
 // subito (Andrea sta aspettando: un altro modello risponde prima di una riprova sullo stesso)
 const MOTIVI: Record<number, string> = { 404: "non disponibile", 429: "quota finita", 500: "sovraccarico", 503: "sovraccarico", 504: "sovraccarico" };
@@ -157,6 +187,7 @@ async function chiediAGemini(richiesta: string) {
     const tempo = Math.min(TEMPO_GEMINI, fine - Date.now());
     if (tempo < 3000) break;
     let gemini: Response;
+    const inizio = Date.now();
     try {
       gemini = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modello}:generateContent`, {
         method: "POST",
@@ -169,7 +200,13 @@ async function chiediAGemini(richiesta: string) {
       continue;
     }
     const risposta = await gemini.json().catch(() => ({}));
-    if (gemini.ok) return risposta;
+    if (gemini.ok) {
+      // Solo numeri: niente foto e niente nomi di prodotti
+      const t = risposta?.usageMetadata || {};
+      console.log(JSON.stringify({ modello, secondi: Number(((Date.now() - inizio) / 1000).toFixed(1)),
+        token_ingresso: t.promptTokenCount, token_uscita: t.candidatesTokenCount, token_ragionamento: t.thoughtsTokenCount, token_totali: t.totalTokenCount }));
+      return risposta;
+    }
     errori.push(`${modello}: ${MOTIVI[gemini.status] || `${gemini.status} ${(risposta?.error?.message || "").slice(0, 200)}`}`);
     if (!MOTIVI[gemini.status]) break;
   }
@@ -180,6 +217,13 @@ async function chiediAGemini(richiesta: string) {
 }
 
 Deno.serve(async (request) => {
+  const origine = request.headers.get("origin") || "";
+  if (ORIGINI_AMMESSE.length) {
+    // Un'origine non ammessa non riceve l'intestazione CORS: il browser blocca la risposta
+    corsHeaders["Access-Control-Allow-Origin"] = ORIGINI_AMMESSE.includes(origine) ? origine : ORIGINI_AMMESSE[0];
+    corsHeaders["Vary"] = "Origin";
+    if (origine && !ORIGINI_AMMESSE.includes(origine)) return jsonResponse({ error: "Richiesta non ammessa da questo indirizzo." }, 403);
+  }
   if (request.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
@@ -190,6 +234,11 @@ Deno.serve(async (request) => {
     return jsonResponse({ error: "Configurazione mancante: GEMINI_API_KEY non trovata nei secret Supabase." }, 500);
   }
 
+  // Si rifiuta prima di leggere il corpo; 64 KB in piu' per i campi di testo
+  if (Number(request.headers.get("content-length")) > MAX_FOTO_BYTES + 64 * 1024) {
+    return jsonResponse({ error: "La foto e' troppo pesante da leggere. Scattane una piu' leggera e riprova." }, 413);
+  }
+
   try {
     const formData = await request.formData();
     const image = formData.get("image");
@@ -198,6 +247,16 @@ Deno.serve(async (request) => {
     }
     if (!String(image.type || "").startsWith("image/")) {
       return jsonResponse({ error: "Formato immagine non supportato." }, 400);
+    }
+    if (image.size > MAX_FOTO_BYTES) {
+      return jsonResponse({ error: "La foto e' troppo pesante da leggere. Scattane una piu' leggera e riprova." }, 413);
+    }
+    const attesa = await prenotaFoto();
+    if (attesa > 0) {
+      const ore = Math.ceil(attesa / 3600);
+      return new Response(JSON.stringify({ error: `Per oggi le foto sono finite. Riprova fra circa ${ore} ${ore === 1 ? "ora" : "ore"}, oppure scrivi il prodotto a mano.`, riprova_tra_secondi: attesa }), {
+        status: 429, headers: { "Content-Type": "application/json", "Retry-After": String(attesa), ...corsHeaders }
+      });
     }
 
     const categorie = nomi(formData.get("categorie"));

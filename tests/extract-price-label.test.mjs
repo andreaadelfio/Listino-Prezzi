@@ -14,7 +14,8 @@ let handler;
 let lettura = {};
 let testoInviato = "";
 let modelli = [];
-globalThis.Deno = { serve: (h) => { handler = h; }, env: { get: (k) => ({ GEMINI_API_KEY: "finta" })[k] } };
+let ambiente = { GEMINI_API_KEY: "finta" };
+globalThis.Deno = { serve: (h) => { handler = h; }, env: { get: (k) => ambiente[k] } };
 globalThis.fetch = async (url, init) => {
   modelli.push(String(url).split("/models/")[1]);
   testoInviato = JSON.parse(init.body).contents[0].parts[1].text;
@@ -178,4 +179,114 @@ test("schema: Gemini legge la marca, nell'etichetta e nelle righe", async () => 
   globalThis.fetch = fetchPrima;
   assert.ok(schema.required.includes("marca"));
   assert.ok(schema.properties.righe.items.required.includes("marca"));
+});
+
+// Protezioni: peso, contatore giornaliero, origini, log dei token
+const GRANDE = new File([new Uint8Array(3 * 1024 * 1024 + 1)], "grande.jpg", { type: "image/jpeg" });
+const richiesta = (immagine, intestazioni = {}) => {
+  const fd = new FormData();
+  fd.append("image", immagine);
+  return new Request("http://x/", { method: "POST", body: fd, headers: intestazioni });
+};
+
+test("foto sopra i 3 MB: 413 con messaggio chiaro, senza chiamare Gemini", async () => {
+  modelli = [];
+  const risposta = await handler(richiesta(GRANDE));
+  assert.equal(risposta.status, 413);
+  assert.match((await risposta.json()).error, /troppo pesante.*riprova/);
+  assert.deepEqual(modelli, []);
+  const exactly = new File([new Uint8Array(3 * 1024 * 1024)], "a.jpg", { type: "image/jpeg" });
+  lettura = { tipo: "etichetta", prodotto: "Latte", prezzo: 1, quantita: 0, unita: "nessuna", prezzo_unitario: 0, store: "", categoria: "" };
+  assert.equal((await handler(richiesta(exactly))).status, 200);
+});
+
+test("tetto giornaliero: la tetto-esima passa, la successiva riceve 429 con quando riprovare e Gemini non viene chiamato", async () => {
+  const fetchPrima = globalThis.fetch;
+  ambiente = { GEMINI_API_KEY: "finta", SUPABASE_URL: "http://db", SUPABASE_SERVICE_ROLE_KEY: "finta" };
+  const rpc = [];
+  let attesa = 0;
+  globalThis.fetch = async (url, init) => {
+    if (String(url) !== "http://db/rest/v1/rpc/prenota_foto") return fetchPrima(url, init);
+    rpc.push(JSON.parse(init.body));
+    assert.equal(init.headers["Content-Profile"], "listino");
+    return new Response(JSON.stringify(attesa));
+  };
+  try {
+    modelli = [];
+    lettura = { tipo: "etichetta", prodotto: "Latte", prezzo: 1, quantita: 0, unita: "nessuna", prezzo_unitario: 0, store: "", categoria: "" };
+    assert.equal((await handler(richiesta(GRANDE.slice(0, 10, "image/jpeg")))).status, 200);
+    assert.deepEqual(rpc, [{ tetto: 200 }]);
+    assert.equal(modelli.length, 1);
+
+    attesa = 7200;
+    const risposta = await handler(richiesta(new File([new Uint8Array([1])], "a.jpg", { type: "image/jpeg" })));
+    assert.equal(risposta.status, 429);
+    assert.equal(risposta.headers.get("Retry-After"), "7200");
+    const corpo = await risposta.json();
+    assert.match(corpo.error, /Riprova fra circa 2 ore/);
+    assert.equal(corpo.riprova_tra_secondi, 7200);
+    assert.equal(modelli.length, 1);
+  } finally {
+    globalThis.fetch = fetchPrima;
+    ambiente = { GEMINI_API_KEY: "finta" };
+  }
+});
+
+test("contatore non raggiungibile: la foto passa", async () => {
+  const fetchPrima = globalThis.fetch;
+  ambiente = { GEMINI_API_KEY: "finta", SUPABASE_URL: "http://db", SUPABASE_SERVICE_ROLE_KEY: "finta" };
+  const errorePrima = console.error;
+  console.error = () => {};
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("http://db")) throw new Error("rete");
+    return fetchPrima(url, init);
+  };
+  try {
+    lettura = { tipo: "etichetta", prodotto: "Latte", prezzo: 1, quantita: 0, unita: "nessuna", prezzo_unitario: 0, store: "", categoria: "" };
+    assert.equal((await chiama()).product, "Latte");
+  } finally {
+    globalThis.fetch = fetchPrima;
+    console.error = errorePrima;
+    ambiente = { GEMINI_API_KEY: "finta" };
+  }
+});
+
+test("origini: vuote = tutti come prima; con un elenco solo quelle", async () => {
+  assert.equal((await handler(richiesta(GRANDE.slice(0, 1, "image/jpeg"), { origin: "https://altro.example" }))).headers.get("access-control-allow-origin"), "*");
+
+  const file2 = join(mkdtempSync(join(tmpdir(), "listino-")), "index.mjs");
+  writeFileSync(file2, stripTypeScriptTypes(readFileSync(sorgente, "utf8")).replace(/const ORIGINI_AMMESSE\s*= \[\];/, 'const ORIGINI_AMMESSE = ["https://sito.example"];'));
+  await import(file2);
+  const prova = (origine) => handler(richiesta(new File([new Uint8Array([1])], "a.jpg", { type: "image/jpeg" }), origine ? { origin: origine } : {}));
+  lettura = { tipo: "etichetta", prodotto: "Latte", prezzo: 1, quantita: 0, unita: "nessuna", prezzo_unitario: 0, store: "", categoria: "" };
+  const buona = await prova("https://sito.example");
+  assert.equal(buona.status, 200);
+  assert.equal(buona.headers.get("access-control-allow-origin"), "https://sito.example");
+  const cattiva = await prova("https://altro.example");
+  assert.equal(cattiva.status, 403);
+  assert.equal(cattiva.headers.get("access-control-allow-origin"), "https://sito.example");
+  assert.equal((await handler(new Request("http://x/", { method: "OPTIONS", headers: { origin: "https://sito.example" } }))).status, 200);
+});
+
+test("log: modello, secondi e token, senza nomi di prodotti", async () => {
+  const fetchPrima = globalThis.fetch;
+  const logPrima = console.log;
+  const righe = [];
+  console.log = (r) => righe.push(r);
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    candidates: [{ content: { parts: [{ text: JSON.stringify({ tipo: "etichetta", prodotto: "Segretissimo", prezzo: 1, quantita: 0, unita: "nessuna", prezzo_unitario: 0 }) }] } }],
+    usageMetadata: { promptTokenCount: 1200, candidatesTokenCount: 80, thoughtsTokenCount: 300, totalTokenCount: 1580 }
+  }));
+  try {
+    await chiama({ prodotti: ["Segretissimo"] });
+  } finally {
+    globalThis.fetch = fetchPrima;
+    console.log = logPrima;
+  }
+  assert.equal(righe.length, 1);
+  const voce = JSON.parse(righe[0]);
+  assert.equal(voce.modello, "gemini-flash-latest");
+  assert.equal(typeof voce.secondi, "number");
+  assert.deepEqual([voce.token_ingresso, voce.token_uscita, voce.token_ragionamento, voce.token_totali], [1200, 80, 300, 1580]);
+  assert.doesNotMatch(righe[0], /Segretissimo/);
 });
