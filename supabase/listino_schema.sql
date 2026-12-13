@@ -61,6 +61,7 @@ create table if not exists listino.listino_prezzi_raw (
   prezzo_unita text,
   formato text,
   marca text,
+  prezzo_cambiato_il timestamptz, -- scritta solo dal trigger trg_listino_prezzo_cambiato
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   created_by uuid references auth.users(id),
@@ -226,6 +227,28 @@ drop trigger if exists trg_listino_updated_at on listino.listino_prezzi_raw;
 create trigger trg_listino_updated_at
 before update on listino.listino_prezzi_raw
 for each row execute function listino.set_updated_at();
+
+-- Il giorno in cui un prezzo è passato da un numero a un altro (2026-12-13-prezzo-cambiato-il.sql)
+create or replace function listino.segna_prezzo_cambiato()
+returns trigger
+language plpgsql
+as $$
+begin
+  if tg_op = 'INSERT' then
+    new.prezzo_cambiato_il := null;
+  elsif old.prezzo_valore is not null and new.prezzo_valore is not null and new.prezzo_valore <> old.prezzo_valore then
+    new.prezzo_cambiato_il := now();
+  else
+    new.prezzo_cambiato_il := old.prezzo_cambiato_il;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_listino_prezzo_cambiato on listino.listino_prezzi_raw;
+create trigger trg_listino_prezzo_cambiato
+before insert or update on listino.listino_prezzi_raw
+for each row execute function listino.segna_prezzo_cambiato();
 
 drop trigger if exists trg_listino_selection_flags on listino.listino_prezzi_raw;
 create trigger trg_listino_selection_flags
